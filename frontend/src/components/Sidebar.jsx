@@ -4,11 +4,14 @@ import {
   Clock,
   FileText,
   Home,
+  Lock,
+  LogIn,
   LogOut,
   Plus,
   Settings,
   Sparkles,
   Trash2,
+  UserRound,
   X,
 } from 'lucide-react';
 import { BriefReadyLogo } from './Logo';
@@ -21,19 +24,24 @@ export function Sidebar({
   onSelectBrief,
   onDeleteBrief,
   user,
+  isGuest = false,
+  guestRemaining = 0,
+  guestMax = 5,
+  onOpenAuth,
   onLogout,
   mobileOpen,
   onCloseMobile,
 }) {
   const navItems = [
-    { id: 'home', label: 'Home', icon: Home },
-    { id: 'new', label: 'New Brief', icon: Plus },
-    { id: 'history', label: 'History', icon: Clock },
-    { id: 'saved', label: 'Saved Briefs', icon: BookmarkCheck },
-    { id: 'settings', label: 'Settings', icon: Settings },
+    { id: 'home', label: 'Home', icon: Home, locked: false },
+    { id: 'new', label: 'New Brief', icon: Plus, locked: false },
+    { id: 'history', label: 'History', icon: Clock, locked: isGuest },
+    { id: 'saved', label: 'Saved Briefs', icon: BookmarkCheck, locked: isGuest },
+    { id: 'settings', label: 'Settings', icon: Settings, locked: false },
   ];
 
   const recentBriefs = briefs.slice(0, 5);
+  const displayName = user?.username || user?.name || 'Developer';
 
   const sidebarContent = (
     <aside className="flex flex-col h-full w-64 bg-[var(--br-sidebar)] border-r border-[var(--br-border)] select-none">
@@ -72,78 +80,118 @@ export function Sidebar({
                 onNavigate(item.id);
                 onCloseMobile?.();
               }}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-sm font-semibold transition cursor-pointer ${
+              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl text-sm font-semibold transition cursor-pointer ${
                 isActive
                   ? 'br-btn-primary text-[#fffaf4]'
                   : 'text-[var(--br-text-secondary)] hover:bg-[var(--br-surface-soft)] hover:text-[var(--br-text)]'
               }`}
             >
-              <Icon className="w-4 h-4 shrink-0" />
-              <span>{item.label}</span>
+              <span className="flex items-center gap-3">
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{item.label}</span>
+              </span>
+              {item.locked && (
+                <Lock className="w-3.5 h-3.5 opacity-55 shrink-0" aria-label="Requires sign in" />
+              )}
             </button>
           );
         })}
       </nav>
 
-      {/* Quick Recent Briefs list (inspired by reference 1) */}
+      {/* Middle Section: Recent Briefs (logged in) OR Guest Notice (guest) */}
       <div className="mt-6 px-3 flex-1 overflow-y-auto min-h-0">
-        <div className="px-2.5 mb-2 flex items-center justify-between">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--br-text-muted)]">
-            Recent Briefs
-          </span>
-          <span className="text-[11px] font-medium text-[var(--br-text-muted)]">
-            {briefs.length}
-          </span>
-        </div>
-
-        {recentBriefs.length === 0 ? (
-          <p className="px-2.5 text-xs text-[var(--br-text-muted)] italic">
-            No briefs yet — paste a request to begin.
-          </p>
-        ) : (
-          <div className="space-y-1">
-            {recentBriefs.map((brief) => {
-              const selected = activeView === 'workspace' && activeBriefId === brief.id;
-              return (
-                <div
-                  key={brief.id}
-                  className={`group flex items-center gap-2 rounded-xl px-2.5 py-2 transition ${
-                    selected
-                      ? 'bg-[var(--br-primary-soft)] text-[var(--br-primary)]'
-                      : 'text-[var(--br-text-secondary)] hover:bg-[var(--br-surface-soft)]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSelectBrief(brief.id);
-                      onCloseMobile?.();
-                    }}
-                    className="flex-1 flex items-center gap-2 min-w-0 text-left cursor-pointer"
-                  >
-                    <FileText className="w-3.5 h-3.5 shrink-0 opacity-75" />
-                    <span className="text-xs font-medium truncate">{brief.title}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteBrief(brief.id);
-                    }}
-                    title="Delete brief"
-                    aria-label={`Delete ${brief.title}`}
-                    className="opacity-0 group-hover:opacity-100 p-1 rounded-lg text-[var(--br-text-muted)] hover:text-[var(--br-missing-badge)] hover:bg-[var(--br-missing-bg)] transition cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              );
-            })}
+        {isGuest ? (
+          <div className="rounded-2xl p-3.5 bg-[var(--br-bg-elevated)] border border-[var(--br-border)] space-y-2.5">
+            <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-[var(--br-text-muted)]">
+              <span>Guest Session</span>
+              <span className="text-[var(--br-primary)]">
+                {guestRemaining}/{guestMax} left
+              </span>
+            </div>
+            <div className="w-full h-1.5 rounded-full bg-[var(--br-surface-soft)] overflow-hidden">
+              <div
+                className="h-full rounded-full transition-all duration-300"
+                style={{
+                  width: `${Math.max(0, Math.min(100, (guestRemaining / guestMax) * 100))}%`,
+                  background: 'var(--br-primary)',
+                }}
+              />
+            </div>
+            <p className="text-[11px] text-[var(--br-text-secondary)] leading-relaxed">
+              Temporary mode — history is not saved and AI forgets everything once you leave.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                onOpenAuth?.('signup');
+                onCloseMobile?.();
+              }}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-semibold br-btn-secondary cursor-pointer"
+            >
+              <LogIn className="w-3 h-3" /> Sign In to Save History
+            </button>
           </div>
+        ) : (
+          <>
+            <div className="px-2.5 mb-2 flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--br-text-muted)]">
+                Recent Briefs
+              </span>
+              <span className="text-[11px] font-medium text-[var(--br-text-muted)]">
+                {briefs.length}
+              </span>
+            </div>
+
+            {recentBriefs.length === 0 ? (
+              <p className="px-2.5 text-xs text-[var(--br-text-muted)] italic">
+                No briefs yet — paste a request to begin.
+              </p>
+            ) : (
+              <div className="space-y-1">
+                {recentBriefs.map((brief) => {
+                  const selected = activeView === 'workspace' && activeBriefId === brief.id;
+                  return (
+                    <div
+                      key={brief.id}
+                      className={`group flex items-center gap-2 rounded-xl px-2.5 py-2 transition ${
+                        selected
+                          ? 'bg-[var(--br-primary-soft)] text-[var(--br-primary)]'
+                          : 'text-[var(--br-text-secondary)] hover:bg-[var(--br-surface-soft)]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectBrief(brief.id);
+                          onCloseMobile?.();
+                        }}
+                        className="flex-1 flex items-center gap-2 min-w-0 text-left cursor-pointer"
+                      >
+                        <FileText className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                        <span className="text-xs font-medium truncate">{brief.title}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteBrief(brief.id);
+                        }}
+                        title="Delete brief"
+                        aria-label={`Delete ${brief.title}`}
+                        className="opacity-0 group-hover:opacity-100 p-1 rounded-lg text-[var(--br-text-muted)] hover:text-[var(--br-missing-badge)] hover:bg-[var(--br-missing-bg)] transition cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
         )}
       </div>
 
-      {/* Bottom tagline card (inspired by reference 2) */}
+      {/* Bottom tagline card + User / Guest footer */}
       <div className="p-3 space-y-3">
         <div
           className="rounded-2xl p-4 relative overflow-hidden border border-[var(--br-border)]"
@@ -163,29 +211,50 @@ export function Sidebar({
           </p>
         </div>
 
-        {/* User footer */}
-        <div className="flex items-center gap-2.5 px-2 py-1.5 rounded-2xl bg-[var(--br-surface)] border border-[var(--br-border)]">
-          <div className="w-8 h-8 rounded-full flex items-center justify-center bg-[var(--br-primary)] text-[#fffaf4] dark:text-[#211913] text-xs font-bold shrink-0">
-            {(user?.name || 'U').charAt(0).toUpperCase()}
+        {isGuest ? (
+          <div className="flex items-center gap-2.5 px-2.5 py-2 rounded-2xl bg-[var(--br-surface)] border border-[var(--br-border)]">
+            <div className="w-8 h-8 rounded-full flex items-center justify-center bg-[var(--br-surface-soft)] text-[var(--br-primary)] shrink-0">
+              <UserRound className="w-4 h-4" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className="text-xs font-semibold text-[var(--br-text)] truncate">Guest User</p>
+              <p className="text-[10px] text-[var(--br-text-muted)] truncate">Not saved</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onOpenAuth?.('login');
+                onCloseMobile?.();
+              }}
+              title="Sign in"
+              aria-label="Sign in"
+              className="px-2.5 py-1 rounded-full text-[11px] font-bold br-btn-primary cursor-pointer"
+            >
+              Sign In
+            </button>
           </div>
-          <div className="flex-1 min-w-0">
-            <p className="text-xs font-semibold text-[var(--br-text)] truncate">
-              {user?.name || 'Freelancer'}
-            </p>
-            <p className="text-[10px] text-[var(--br-text-muted)] truncate">
-              {user?.email || 'workspace@briefready.app'}
-            </p>
+        ) : (
+          <div className="flex items-center gap-2.5 px-2 py-1.5 rounded-2xl bg-[var(--br-surface)] border border-[var(--br-border)]">
+            <div className="w-8 h-8 rounded-full flex items-center justify-center bg-[var(--br-primary)] text-[#fffaf4] dark:text-[#211913] text-xs font-bold shrink-0">
+              {displayName.charAt(0).toUpperCase()}
+            </div>
+            <div className="flex-1 min-w-0">
+              <p className="text-xs font-semibold text-[var(--br-text)] truncate">{displayName}</p>
+              <p className="text-[10px] text-[var(--br-text-muted)] truncate">
+                {user?.email || 'workspace@briefready.app'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onLogout}
+              title="Sign out"
+              aria-label="Sign out"
+              className="p-1.5 rounded-lg text-[var(--br-text-muted)] hover:text-[var(--br-missing-badge)] hover:bg-[var(--br-surface-soft)] transition cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onLogout}
-            title="Sign out"
-            aria-label="Sign out"
-            className="p-1.5 rounded-lg text-[var(--br-text-muted)] hover:text-[var(--br-missing-badge)] hover:bg-[var(--br-surface-soft)] transition cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
-        </div>
+        )}
       </div>
     </aside>
   );

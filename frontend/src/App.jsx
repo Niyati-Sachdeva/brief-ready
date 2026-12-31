@@ -7,14 +7,16 @@ import { DashboardHome } from './components/DashboardHome';
 import { NewBriefView } from './components/NewBriefView';
 import { SplitWorkspace } from './components/SplitWorkspace';
 import { HistoryView } from './components/HistoryView';
+import { GuestHistoryGate } from './components/GuestHistoryGate';
 import { SettingsView } from './components/SettingsView';
 import { ToastContainer } from './components/Toast';
 import {
   api,
+  GUEST_MAX_ANALYSES,
+  isUuid,
   loadSettings,
   loadStoredBriefs,
   loadStoredUser,
-  resetDemoBriefs,
   saveSettings,
 } from './services/api';
 
@@ -23,8 +25,19 @@ const THEME_KEY = 'briefready_dark_mode_v1';
 export default function App() {
   const [showSplash, setShowSplash] = useState(true);
   const [user, setUser] = useState(() => loadStoredUser());
+  const [isGuest, setIsGuest] = useState(false);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authInitialTab, setAuthInitialTab] = useState('login');
   const [settings, setSettings] = useState(() => loadSettings());
+
+  // Logged-in persistent briefs (only saved explicitly via Save Brief button)
   const [briefs, setBriefs] = useState(() => loadStoredBriefs());
+  const [unsavedBrief, setUnsavedBrief] = useState(null);
+
+  // Guest Mode ephemeral state — kept strictly in React memory (never persisted)
+  const [guestBrief, setGuestBrief] = useState(null);
+  const [guestAnalysesUsed, setGuestAnalysesUsed] = useState(0);
+
   const [activeView, setActiveView] = useState('home'); // home | new | workspace | history | saved | settings
   const [activeBriefId, setActiveBriefId] = useState(null);
   const [workspaceFilter, setWorkspaceFilter] = useState('all');
@@ -41,17 +54,19 @@ export default function App() {
     }
   });
 
+  const guestRemaining = Math.max(0, GUEST_MAX_ANALYSES - guestAnalysesUsed);
+
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
     localStorage.setItem(THEME_KEY, String(darkMode));
   }, [darkMode]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || isGuest) return;
     api.listBriefs().then((list) => {
       if (Array.isArray(list)) setBriefs(list);
     });
-  }, [user, settings.mode]);
+  }, [user, isGuest]);
 
   const addToast = useCallback((message, type = 'info') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -65,6 +80,23 @@ export default function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  const handleOpenAuth = (tab = 'login') => {
+    setAuthInitialTab(tab);
+    setShowAuthModal(true);
+  };
+
+  const handleContinueAsGuest = () => {
+    setIsGuest(true);
+    setUser(null);
+    setShowAuthModal(false);
+    setGuestBrief(null);
+    setActiveView('home');
+    addToast(
+      `Entered Guest Mode — up to ${GUEST_MAX_ANALYSES} temporary analyses (no history saved).`,
+      'info'
+    );
+  };
+
   const handleNavigate = (view) => {
     if (view === 'new') {
       setComposerDraft(null);
@@ -72,10 +104,25 @@ export default function App() {
     setActiveView(view);
   };
 
-  const handleSelectBrief = (briefId, filter = 'all') => {
+  const handleSelectBrief = async (briefId, filter = 'all') => {
     setActiveBriefId(briefId);
     setWorkspaceFilter(filter);
     setActiveView('workspace');
+
+    if (!isGuest && isUuid(briefId)) {
+      try {
+        const fresh = await api.getBriefById(briefId);
+        if (fresh) {
+          setBriefs((prev) =>
+            prev.some((b) => b.id === briefId)
+              ? prev.map((b) => (b.id === briefId ? fresh : b))
+              : [fresh, ...prev]
+          );
+        }
+      } catch {
+        // Keep currently loaded version if offline / endpoint unavailable
+      }
+    }
   };
 
   const handleLoadSample = (sample) => {
@@ -95,15 +142,35 @@ export default function App() {
   };
 
   const handleAnalyze = async (payload) => {
+    if (isGuest && guestRemaining <= 0) {
+      addToast('Guest limit reached. Sign in to continue!', 'error');
+      return;
+    }
+
     setAnalyzing(true);
     try {
-      const created = await api.analyzeBrief(payload);
-      setBriefs((prev) => [created, ...prev.filter((b) => b.id !== created.id)]);
-      setActiveBriefId(created.id);
-      setWorkspaceFilter('all');
-      setComposerDraft(null);
-      setActiveView('workspace');
-      addToast('Brief analyzed with zero assumptions!', 'success');
+      const created = await api.analyzeBrief(payload, { isGuest });
+      if (isGuest) {
+        // Ephemeral memory only — AI forgets previous brief and nothing is persisted
+        setGuestBrief(created);
+        setGuestAnalysesUsed((prev) => prev + 1);
+        setActiveBriefId(created.id);
+        setWorkspaceFilter('all');
+        setComposerDraft(null);
+        setActiveView('workspace');
+        addToast(
+          `Temporary analysis ready (${Math.max(0, guestRemaining - 1)}/${GUEST_MAX_ANALYSES} guest runs left).`,
+          'success'
+        );
+      } else {
+        // Do NOT auto-save! Hold as unsaved until the user clicks "Save Brief".
+        setUnsavedBrief(created);
+        setActiveBriefId(created.id);
+        setWorkspaceFilter('all');
+        setComposerDraft(null);
+        setActiveView('workspace');
+        addToast('Analysis ready — click "Save Brief" to add it to your history.', 'info');
+      }
     } catch (err) {
       addToast(err.message || 'Analysis failed. Check backend connection in Settings.', 'error');
     } finally {
@@ -111,14 +178,113 @@ export default function App() {
     }
   };
 
+  const handleForgetGuestBrief = () => {
+    setGuestBrief(null);
+    setActiveBriefId(null);
+    setActiveView('new');
+    addToast('Temporary analysis cleared from memory.', 'info');
+  };
+
+  const handleSaveNewBrief = async (briefToSave, { draftEmail } = {}) => {
+    if (isGuest || !briefToSave) return null;
+    const saved = await api.saveBrief(briefToSave, { draftEmail });
+    setBriefs((prev) => [saved, ...prev.filter((b) => b.id !== saved.id)]);
+    setUnsavedBrief(null);
+    setActiveBriefId(saved.id);
+    return saved;
+  };
+
+  const handleDiscardUnsaved = () => {
+    setUnsavedBrief(null);
+    setActiveBriefId(null);
+    setActiveView('new');
+    addToast('Unsaved analysis discarded.', 'info');
+  };
+
   const handleUpdateBrief = async (id, patch) => {
+    if (isGuest) {
+      setGuestBrief((prev) => (prev && prev.id === id ? { ...prev, ...patch } : prev));
+      return null;
+    }
+    if (unsavedBrief && unsavedBrief.id === id) {
+      const nextUnsaved = {
+        ...unsavedBrief,
+        ...(patch.title !== undefined ? { title: patch.title } : {}),
+        ...(patch.projectTitle !== undefined ? { title: patch.projectTitle } : {}),
+        ...(patch.clientName !== undefined ? { clientName: patch.clientName ?? '' } : {}),
+        ...(patch.rawText !== undefined ? { rawText: patch.rawText } : {}),
+        ...(patch.originalRequest !== undefined ? { rawText: patch.originalRequest } : {}),
+        ...(patch.draftEmail !== undefined ? { draftEmail: patch.draftEmail } : {}),
+        ...(patch.tone !== undefined ? { tone: patch.tone } : {}),
+        ...(patch.length !== undefined ? { length: patch.length } : {}),
+      };
+      setUnsavedBrief(nextUnsaved);
+      return nextUnsaved;
+    }
     setBriefs((prev) =>
       prev.map((b) => (b.id === id ? { ...b, ...patch, updatedAt: new Date().toISOString() } : b))
     );
-    await api.updateBrief(id, patch);
+    return api.updateBrief(id, patch, { isGuest: false });
+  };
+
+  /**
+   * Explicit Save Changes from Edit Mode (PATCH /api/briefs/:id).
+   * If editing an unsaved brief, updates the unsaved copy locally without calling PATCH.
+   */
+  const handleSaveBriefEdits = async (id, patch) => {
+    if (isGuest) return null;
+    if (unsavedBrief && unsavedBrief.id === id) {
+      const analysis = patch.analysis || null;
+      const merged = {
+        ...unsavedBrief,
+        ...(patch.projectTitle !== undefined ? { title: patch.projectTitle } : {}),
+        ...(patch.clientName !== undefined ? { clientName: patch.clientName ?? '' } : {}),
+        ...(patch.originalRequest !== undefined ? { rawText: patch.originalRequest } : {}),
+        ...(patch.draftEmail !== undefined ? { draftEmail: patch.draftEmail } : {}),
+        ...(analysis
+          ? {
+              aiSummary: analysis.summary ?? unsavedBrief.aiSummary,
+              checklist: analysis.checklist ?? unsavedBrief.checklist,
+              questions: analysis.questions ?? unsavedBrief.questions,
+              structuredBrief: analysis.brief ?? unsavedBrief.structuredBrief,
+              statistics: analysis.statistics ?? unsavedBrief.statistics,
+              items: [
+                ...(analysis.requirements || []).map((r, i) => ({
+                  id: r.id || `c-${i + 1}`,
+                  pillar: 'confirmed',
+                  ...r,
+                })),
+                ...(analysis.ambiguities || []).map((r, i) => ({
+                  id: r.id || `u-${i + 1}`,
+                  pillar: 'unclear',
+                  ...r,
+                })),
+                ...(analysis.missingDecisions || []).map((r, i) => ({
+                  id: r.id || `m-${i + 1}`,
+                  pillar: 'missing',
+                  ...r,
+                })),
+              ],
+            }
+          : {}),
+      };
+      setUnsavedBrief(merged);
+      return merged;
+    }
+
+    const updated = await api.updateBrief(id, patch, { isGuest: false });
+    if (updated) {
+      setBriefs((prev) =>
+        prev.some((b) => b.id === id)
+          ? prev.map((b) => (b.id === id ? updated : b))
+          : [updated, ...prev]
+      );
+    }
+    return updated;
   };
 
   const handleToggleArchive = async (id) => {
+    if (isGuest) return;
     const target = briefs.find((b) => b.id === id);
     if (!target) return;
     const nextStatus = target.status === 'archived' ? 'active' : 'archived';
@@ -130,8 +296,12 @@ export default function App() {
   };
 
   const handleDeleteBrief = async (id) => {
+    if (isGuest) {
+      handleForgetGuestBrief();
+      return;
+    }
     const target = briefs.find((b) => b.id === id);
-    const next = await api.deleteBrief(id);
+    const next = await api.deleteBrief(id, { isGuest: false });
     setBriefs(next);
     if (activeBriefId === id) {
       setActiveBriefId(null);
@@ -145,16 +315,14 @@ export default function App() {
     setSettings(next);
   };
 
-  const handleResetDemoData = () => {
-    const restored = resetDemoBriefs();
-    setBriefs(restored);
-    setActiveBriefId(restored[0]?.id || null);
-    addToast('Sample briefs restored.', 'success');
-  };
-
   const handleLogout = () => {
     api.logout();
     setUser(null);
+    setBriefs([]);
+    setIsGuest(false);
+    setGuestBrief(null);
+    setUnsavedBrief(null);
+    setShowAuthModal(false);
     setActiveView('home');
     setActiveBriefId(null);
     addToast('Signed out cleanly.', 'info');
@@ -162,23 +330,39 @@ export default function App() {
 
   const handleSearchChange = (value) => {
     setSearchQuery(value);
-    if (value.trim() && activeView !== 'history' && activeView !== 'saved') {
+    if (!isGuest && value.trim() && activeView !== 'history' && activeView !== 'saved') {
       setActiveView('history');
     }
   };
 
-  const activeBrief = briefs.find((b) => b.id === activeBriefId) || null;
+  const isCurrentUnsaved =
+    !isGuest && Boolean(unsavedBrief && activeBriefId === unsavedBrief.id);
+
+  const activeBrief = isGuest
+    ? guestBrief
+    : isCurrentUnsaved
+    ? unsavedBrief
+    : briefs.find((b) => b.id === activeBriefId) || null;
+
+  const visibleBriefs = isGuest ? (guestBrief ? [guestBrief] : []) : briefs;
+  const shouldShowAuthScreen = (!user && !isGuest) || showAuthModal;
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-[var(--br-bg)] text-[var(--br-text)]">
       {showSplash && <SplashScreen onComplete={() => setShowSplash(false)} />}
 
-      {!user ? (
+      {shouldShowAuthScreen ? (
         <div className="flex-1 overflow-y-auto">
           <AuthScreen
-            settings={settings}
+            initialTab={authInitialTab}
+            isReturningFromGuest={isGuest && showAuthModal}
+            onBackToApp={() => setShowAuthModal(false)}
+            onContinueAsGuest={handleContinueAsGuest}
             onAuthenticated={(authedUser) => {
               setUser(authedUser);
+              setIsGuest(false);
+              setGuestBrief(null);
+              setShowAuthModal(false);
               setActiveView('home');
             }}
             onToast={addToast}
@@ -189,11 +373,15 @@ export default function App() {
           <Sidebar
             activeView={activeView}
             onNavigate={handleNavigate}
-            briefs={briefs}
+            briefs={visibleBriefs}
             activeBriefId={activeBriefId}
             onSelectBrief={handleSelectBrief}
             onDeleteBrief={handleDeleteBrief}
             user={user}
+            isGuest={isGuest}
+            guestRemaining={guestRemaining}
+            guestMax={GUEST_MAX_ANALYSES}
+            onOpenAuth={handleOpenAuth}
             onLogout={handleLogout}
             mobileOpen={mobileMenuOpen}
             onCloseMobile={() => setMobileMenuOpen(false)}
@@ -207,7 +395,10 @@ export default function App() {
               darkMode={darkMode}
               onToggleDarkMode={() => setDarkMode((v) => !v)}
               user={user}
-              apiMode={settings.mode}
+              isGuest={isGuest}
+              guestRemaining={guestRemaining}
+              guestMax={GUEST_MAX_ANALYSES}
+              onOpenAuth={handleOpenAuth}
               onReplaySplash={() => setShowSplash(true)}
               onToast={addToast}
             />
@@ -216,7 +407,11 @@ export default function App() {
               <div className="max-w-7xl mx-auto pb-8">
                 {activeView === 'home' && (
                   <DashboardHome
-                    briefs={briefs}
+                    briefs={visibleBriefs}
+                    isGuest={isGuest}
+                    guestRemaining={guestRemaining}
+                    guestMax={GUEST_MAX_ANALYSES}
+                    onOpenAuth={handleOpenAuth}
                     onNavigate={handleNavigate}
                     onSelectBrief={handleSelectBrief}
                     onLoadSample={handleLoadSample}
@@ -229,6 +424,10 @@ export default function App() {
                     initialDraft={composerDraft}
                     defaultTone={settings.defaultTone}
                     defaultLength={settings.defaultLength}
+                    isGuest={isGuest}
+                    guestRemaining={guestRemaining}
+                    guestMax={GUEST_MAX_ANALYSES}
+                    onOpenAuth={handleOpenAuth}
                     onAnalyze={handleAnalyze}
                     analyzing={analyzing}
                     onToast={addToast}
@@ -239,34 +438,51 @@ export default function App() {
                   <SplitWorkspace
                     brief={activeBrief}
                     initialFilter={workspaceFilter}
+                    isGuest={isGuest}
+                    isUnsaved={isCurrentUnsaved}
+                    onSaveNewBrief={handleSaveNewBrief}
+                    onDiscardUnsaved={handleDiscardUnsaved}
+                    onOpenAuth={handleOpenAuth}
+                    onForgetGuestBrief={handleForgetGuestBrief}
                     onBack={() => setActiveView('home')}
                     onUpdateBrief={handleUpdateBrief}
+                    onSaveBriefEdits={handleSaveBriefEdits}
                     onDeleteBrief={handleDeleteBrief}
                     onToast={addToast}
                   />
                 )}
 
-                {(activeView === 'history' || activeView === 'saved') && (
-                  <HistoryView
-                    briefs={briefs}
-                    mode={activeView}
-                    searchQuery={searchQuery}
-                    onSelectBrief={handleSelectBrief}
-                    onToggleArchive={handleToggleArchive}
-                    onDeleteBrief={handleDeleteBrief}
-                    onNewBrief={() => handleNavigate('new')}
-                  />
-                )}
+                {(activeView === 'history' || activeView === 'saved') &&
+                  (isGuest ? (
+                    <GuestHistoryGate
+                      mode={activeView}
+                      remaining={guestRemaining}
+                      max={GUEST_MAX_ANALYSES}
+                      onOpenAuth={handleOpenAuth}
+                      onNewBrief={() => handleNavigate('new')}
+                    />
+                  ) : (
+                    <HistoryView
+                      briefs={briefs}
+                      mode={activeView}
+                      searchQuery={searchQuery}
+                      onSelectBrief={handleSelectBrief}
+                      onToggleArchive={handleToggleArchive}
+                      onDeleteBrief={handleDeleteBrief}
+                      onNewBrief={() => handleNavigate('new')}
+                    />
+                  ))}
 
                 {activeView === 'settings' && (
                   <SettingsView
                     user={user}
+                    isGuest={isGuest}
+                    onOpenAuth={handleOpenAuth}
                     settings={settings}
                     onSaveSettings={handleSaveSettings}
                     darkMode={darkMode}
                     onToggleDarkMode={() => setDarkMode((v) => !v)}
                     onReplaySplash={() => setShowSplash(true)}
-                    onResetDemoData={handleResetDemoData}
                     onToast={addToast}
                   />
                 )}

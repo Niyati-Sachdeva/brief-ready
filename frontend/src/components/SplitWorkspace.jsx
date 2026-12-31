@@ -6,19 +6,26 @@ import {
   Check,
   CheckCircle2,
   Copy,
-  ExternalLink,
   Eye,
   EyeOff,
   HelpCircle,
   Lightbulb,
+  ListChecks,
+  Loader2,
+  LogIn,
   Mail,
+  Pencil,
+  Plus,
   Quote,
   RefreshCw,
+  Save,
   Trash2,
+  X,
   XCircle,
 } from 'lucide-react';
 import { LENGTH_OPTIONS, TONE_MODES } from '../data/seedData';
-import { countPillars, generateEmailDraft } from '../services/mockEngine';
+import { buildAnalysisPayload } from '../services/api';
+import { countPillars, generateEmailDraft, getSpecificItemLabel } from '../services/mockEngine';
 
 const PILLAR_META = {
   confirmed: {
@@ -55,7 +62,6 @@ function renderHighlightedText(rawText, items, showHighlights, activeItemId, onS
     return <span>{rawText}</span>;
   }
 
-  // Locate non-overlapping verbatim citation ranges inside rawText
   const lowerText = rawText.toLowerCase();
   const candidates = items
     .filter((i) => i.citation && i.citation.trim().length > 2)
@@ -107,21 +113,36 @@ function renderHighlightedText(rawText, items, showHighlights, activeItemId, onS
     pos = range.end;
   }
   if (pos < rawText.length) {
-    nodes.push(<span key={`t-end`}>{rawText.slice(pos)}</span>);
+    nodes.push(<span key="t-end">{rawText.slice(pos)}</span>);
   }
   return nodes;
+}
+
+function listItemToString(entry) {
+  if (typeof entry === 'string') return entry;
+  if (entry && typeof entry === 'object') {
+    return entry.item || entry.question || entry.title || entry.task || entry.text || JSON.stringify(entry);
+  }
+  return String(entry ?? '');
 }
 
 export function SplitWorkspace({
   brief,
   initialFilter = 'all',
+  isGuest = false,
+  isUnsaved = false,
+  onSaveNewBrief,
+  onDiscardUnsaved,
+  onOpenAuth,
+  onForgetGuestBrief,
   onBack,
   onUpdateBrief,
+  onSaveBriefEdits,
   onDeleteBrief,
   onToast,
 }) {
   const [pillarFilter, setPillarFilter] = useState(initialFilter);
-  const [rightTab, setRightTab] = useState('pillars'); // 'pillars' | 'email'
+  const [rightTab, setRightTab] = useState('pillars'); // 'pillars' | 'email' | 'extras'
   const [showHighlights, setShowHighlights] = useState(true);
   const [activeItemId, setActiveItemId] = useState(null);
   const [tone, setTone] = useState(brief?.tone || 'professional');
@@ -134,6 +155,20 @@ export function SplitWorkspace({
   const [copiedKey, setCopiedKey] = useState(null);
   const [userEditedDraft, setUserEditedDraft] = useState(false);
 
+  // Inline Edit Mode state (PATCH /api/briefs/:id — authenticated users only)
+  const [isEditing, setIsEditing] = useState(false);
+  const [savingEdits, setSavingEdits] = useState(false);
+  const [savingNewBrief, setSavingNewBrief] = useState(false);
+  const [editTitle, setEditTitle] = useState('');
+  const [editClient, setEditClient] = useState('');
+  const [editRawText, setEditRawText] = useState('');
+  const [editSummary, setEditSummary] = useState('');
+  const [editItems, setEditItems] = useState([]);
+  const [editChecklist, setEditChecklist] = useState([]);
+  const [editQuestions, setEditQuestions] = useState([]);
+  const [editDraftEmail, setEditDraftEmail] = useState('');
+  const [editError, setEditError] = useState('');
+
   const sourcePaneRef = useRef(null);
 
   useEffect(() => {
@@ -142,22 +177,189 @@ export function SplitWorkspace({
 
   useEffect(() => {
     if (!brief) return;
+    setIsEditing(false);
+    setEditError('');
     setTone(brief.tone || 'professional');
     setLength(brief.length || 'standard');
-    const openIds = brief.items.filter((i) => i.pillar !== 'confirmed').map((i) => i.id);
+    const openIds = (brief.items || []).filter((i) => i.pillar !== 'confirmed').map((i) => i.id);
     setIncludedIds(openIds);
-    const nextDraft = generateEmailDraft(brief, {
+
+    const generated = generateEmailDraft(brief, {
       tone: brief.tone || 'professional',
       length: brief.length || 'standard',
       includedIds: openIds,
     });
-    setDraftSubject(nextDraft.subject);
-    setDraftBody(nextDraft.body);
+    setDraftSubject(generated.subject);
+    setDraftBody(typeof brief.draftEmail === 'string' && brief.draftEmail.trim() ? brief.draftEmail : generated.body);
     setUserEditedDraft(false);
     setActiveItemId(null);
   }, [brief?.id]);
 
-  const counts = useMemo(() => countPillars(brief?.items || []), [brief?.items]);
+  const enterEditMode = () => {
+    if (!brief || isGuest) return;
+    setEditTitle(brief.title || '');
+    setEditClient(brief.clientName || '');
+    setEditRawText(brief.rawText || '');
+    setEditSummary(brief.aiSummary || '');
+    setEditItems((brief.items || []).map((i) => ({ ...i })));
+    setEditChecklist((brief.checklist || []).map(listItemToString));
+    setEditQuestions((brief.questions || []).map(listItemToString));
+    setEditDraftEmail(draftBody || brief.draftEmail || '');
+    setEditError('');
+    setIsEditing(true);
+  };
+
+  const handleSaveNew = async () => {
+    if (!brief || isGuest || !onSaveNewBrief) return;
+    setSavingNewBrief(true);
+    try {
+      await onSaveNewBrief(brief, { draftEmail: draftBody });
+      onToast?.('Brief saved to your history!', 'success');
+    } catch (err) {
+      onToast?.(err.message || 'Failed to save brief.', 'error');
+    } finally {
+      setSavingNewBrief(false);
+    }
+  };
+
+  const cancelEditMode = () => {
+    setIsEditing(false);
+    setEditError('');
+  };
+
+  const handleSaveEdits = async () => {
+    if (!brief || isGuest) return;
+    setEditError('');
+
+    const trimmedTitle = editTitle.trim();
+    const trimmedRaw = editRawText.trim();
+    if (!trimmedTitle) {
+      setEditError('Project title cannot be empty.');
+      return;
+    }
+    if (!trimmedRaw) {
+      setEditError('Original client request cannot be empty.');
+      return;
+    }
+
+    // Build PATCH payload containing ONLY changed fields per API contract
+    const patch = {};
+    if (trimmedTitle !== (brief.title || '').trim()) {
+      patch.projectTitle = trimmedTitle;
+    }
+    const nextClient = editClient.trim();
+    if (nextClient !== (brief.clientName || '').trim()) {
+      patch.clientName = nextClient || null;
+    }
+    if (trimmedRaw !== (brief.rawText || '').trim()) {
+      patch.originalRequest = trimmedRaw;
+    }
+
+    const cleanChecklist = editChecklist.map((s) => s.trim()).filter(Boolean);
+    const cleanQuestions = editQuestions.map((s) => s.trim()).filter(Boolean);
+    const prevChecklist = (brief.checklist || []).map(listItemToString);
+    const prevQuestions = (brief.questions || []).map(listItemToString);
+
+    const analysisChanged =
+      editSummary.trim() !== (brief.aiSummary || '').trim() ||
+      JSON.stringify(editItems) !== JSON.stringify(brief.items || []) ||
+      JSON.stringify(cleanChecklist) !== JSON.stringify(prevChecklist) ||
+      JSON.stringify(cleanQuestions) !== JSON.stringify(prevQuestions);
+
+    if (analysisChanged) {
+      patch.analysis = buildAnalysisPayload({
+        ...brief,
+        aiSummary: editSummary.trim(),
+        items: editItems,
+        checklist: cleanChecklist,
+        questions: cleanQuestions,
+      });
+    }
+
+    const normalizedPrevEmail = typeof brief.draftEmail === 'string' ? brief.draftEmail : '';
+    const nextDraftEmail = editDraftEmail;
+    if (nextDraftEmail !== normalizedPrevEmail && (userEditedDraft || nextDraftEmail.trim() !== '')) {
+      patch.draftEmail = nextDraftEmail.trim() ? nextDraftEmail : null;
+    }
+
+    if (Object.keys(patch).length === 0) {
+      setIsEditing(false);
+      onToast?.('No changes to save.', 'info');
+      return;
+    }
+
+    setSavingEdits(true);
+    try {
+      const updated = await onSaveBriefEdits(brief.id, patch);
+      if (updated) {
+        setDraftBody(
+          typeof updated.draftEmail === 'string' && updated.draftEmail.trim()
+            ? updated.draftEmail
+            : editDraftEmail
+        );
+      }
+      setIsEditing(false);
+      setUserEditedDraft(false);
+      onToast?.('Brief updated successfully.', 'success');
+    } catch (err) {
+      setEditError(err.message || 'Failed to update brief.');
+      onToast?.(err.message || 'Failed to update brief.', 'error');
+    } finally {
+      setSavingEdits(false);
+    }
+  };
+
+  const updateEditItem = (itemId, field, value) => {
+    setEditItems((prev) =>
+      prev.map((item) => (item.id === itemId ? { ...item, [field]: value } : item))
+    );
+  };
+
+  const removeEditItem = (itemId) => {
+    setEditItems((prev) => prev.filter((item) => item.id !== itemId));
+  };
+
+  const addEditItem = (pillar) => {
+    const newItem = {
+      id: `${pillar[0]}-new-${Date.now()}`,
+      pillar,
+      category: pillar === 'confirmed' ? 'Scope' : pillar === 'unclear' ? 'Clarification' : 'Missing Detail',
+      title: '',
+      citation: null,
+      detail: '',
+      ...(pillar !== 'confirmed' ? { question: '' } : {}),
+    };
+    setEditItems((prev) => [...prev, newItem]);
+    if (pillarFilter !== 'all' && pillarFilter !== pillar) {
+      setPillarFilter(pillar);
+    }
+  };
+
+  const displayItems = isEditing ? editItems : brief?.items || [];
+
+  const counts = useMemo(() => {
+    const computed = countPillars(displayItems);
+    if (!isEditing && brief?.statistics && typeof brief.statistics === 'object') {
+      return {
+        confirmed: Number.isFinite(Number(brief.statistics.confirmed))
+          ? Number(brief.statistics.confirmed)
+          : computed.confirmed,
+        unclear: Number.isFinite(Number(brief.statistics.unclear))
+          ? Number(brief.statistics.unclear)
+          : computed.unclear,
+        missing: Number.isFinite(Number(brief.statistics.missing))
+          ? Number(brief.statistics.missing)
+          : computed.missing,
+      };
+    }
+    return computed;
+  }, [displayItems, isEditing, brief?.statistics]);
+
+  const hasChecklistOrQuestions =
+    isEditing ||
+    (Array.isArray(brief?.checklist) && brief.checklist.length > 0) ||
+    (Array.isArray(brief?.questions) && brief.questions.length > 0) ||
+    (brief?.structuredBrief && Object.keys(brief.structuredBrief).length > 0);
 
   const openItems = useMemo(
     () => (brief?.items || []).filter((i) => i.pillar !== 'confirmed'),
@@ -165,10 +367,9 @@ export function SplitWorkspace({
   );
 
   const filteredItems = useMemo(() => {
-    if (!brief) return [];
-    if (pillarFilter === 'all') return brief.items;
-    return brief.items.filter((i) => i.pillar === pillarFilter);
-  }, [brief, pillarFilter]);
+    if (pillarFilter === 'all') return displayItems;
+    return displayItems.filter((i) => i.pillar === pillarFilter);
+  }, [displayItems, pillarFilter]);
 
   if (!brief) {
     return (
@@ -193,6 +394,7 @@ export function SplitWorkspace({
     });
     setDraftSubject(generated.subject);
     setDraftBody(generated.body);
+    if (isEditing) setEditDraftEmail(generated.body);
     setUserEditedDraft(false);
     onUpdateBrief?.(brief.id, { tone: nextTone, length: nextLength });
     if (notify) onToast?.(`Updated draft (${nextTone}, ${nextLength})`, 'success');
@@ -217,6 +419,7 @@ export function SplitWorkspace({
   };
 
   const jumpToCitation = (item) => {
+    if (isEditing) return;
     setActiveItemId(item.id);
     if (!item.citation) return;
     if (!showHighlights) setShowHighlights(true);
@@ -247,16 +450,11 @@ export function SplitWorkspace({
     }
   };
 
-  const openInMailClient = () => {
-    const mailto = `mailto:?subject=${encodeURIComponent(draftSubject)}&body=${encodeURIComponent(draftBody)}`;
-    window.open(mailto, '_blank');
-  };
-
   return (
     <div className="space-y-5 animate-fade-up">
       {/* Top Workspace Header */}
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex items-start gap-3 min-w-0">
+        <div className="flex items-start gap-3 min-w-0 flex-1">
           <button
             type="button"
             onClick={onBack}
@@ -265,77 +463,226 @@ export function SplitWorkspace({
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="font-display text-xl sm:text-2xl font-extrabold text-[var(--br-text)] truncate">
-                {brief.title}
-              </h1>
-              <span
-                className={`text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full border ${
-                  brief.status === 'archived'
-                    ? 'bg-[var(--br-surface-soft)] border-[var(--br-border)] text-[var(--br-text-muted)]'
-                    : 'bg-[var(--br-confirmed-bg)] border-[var(--br-confirmed-border)] text-[var(--br-confirmed-text)]'
-                }`}
-              >
-                {brief.status}
-              </span>
-            </div>
-            <p className="text-xs sm:text-sm text-[var(--br-text-muted)] mt-0.5">
-              Client: <span className="font-semibold text-[var(--br-text-secondary)]">{brief.clientName}</span>
-              {' • '}
-              Analyzed {new Date(brief.updatedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
-            </p>
+          <div className="min-w-0 flex-1">
+            {isEditing ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-w-xl">
+                <input
+                  type="text"
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  placeholder="Project title"
+                  className="rounded-xl px-3.5 py-2 text-sm font-bold br-input"
+                />
+                <input
+                  type="text"
+                  value={editClient}
+                  onChange={(e) => setEditClient(e.target.value)}
+                  placeholder="Client name (optional)"
+                  className="rounded-xl px-3.5 py-2 text-sm br-input"
+                />
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="font-display text-xl sm:text-2xl font-extrabold text-[var(--br-text)] truncate">
+                    {brief.title}
+                  </h1>
+                  <span
+                    className={`text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full border ${
+                      isGuest
+                        ? 'bg-[var(--br-unclear-bg)] border-[var(--br-unclear-border)] text-[var(--br-unclear-text)]'
+                        : isUnsaved
+                        ? 'bg-[var(--br-unclear-bg)] border-[var(--br-unclear-border)] text-[var(--br-unclear-text)]'
+                        : brief.status === 'archived'
+                        ? 'bg-[var(--br-surface-soft)] border-[var(--br-border)] text-[var(--br-text-muted)]'
+                        : 'bg-[var(--br-confirmed-bg)] border-[var(--br-confirmed-border)] text-[var(--br-confirmed-text)]'
+                    }`}
+                  >
+                    {isGuest ? 'Temporary · Not Saved' : isUnsaved ? 'Unsaved' : brief.status}
+                  </span>
+                </div>
+                <p className="text-xs sm:text-sm text-[var(--br-text-muted)] mt-0.5">
+                  Client:{' '}
+                  <span className="font-semibold text-[var(--br-text-secondary)]">
+                    {brief.clientName || 'Client Contact'}
+                  </span>
+                  {' • '}
+                  Updated{' '}
+                  {new Date(brief.updatedAt).toLocaleDateString('en-US', {
+                    month: 'short',
+                    day: 'numeric',
+                    year: 'numeric',
+                  })}
+                </p>
+              </>
+            )}
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              const nextStatus = brief.status === 'archived' ? 'active' : 'archived';
-              onUpdateBrief?.(brief.id, { status: nextStatus });
-              onToast?.(
-                nextStatus === 'archived' ? 'Brief archived' : 'Brief restored to active',
-                'info'
-              );
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold br-btn-secondary cursor-pointer"
-          >
-            {brief.status === 'archived' ? (
-              <>
-                <ArchiveRestore className="w-3.5 h-3.5" /> Restore
-              </>
-            ) : (
-              <>
-                <Archive className="w-3.5 h-3.5" /> Archive
-              </>
-            )}
-          </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {isGuest ? (
+            <>
+              <button
+                type="button"
+                onClick={onForgetGuestBrief}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold br-btn-secondary cursor-pointer"
+                title="Clear this temporary analysis from memory"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Clear & Forget
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenAuth?.('signup')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold br-btn-secondary cursor-pointer"
+              >
+                <LogIn className="w-3.5 h-3.5 text-[var(--br-primary)]" /> Sign In to Save
+              </button>
+            </>
+          ) : isEditing ? (
+            <>
+              <button
+                type="button"
+                onClick={cancelEditMode}
+                disabled={savingEdits}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold br-btn-secondary cursor-pointer disabled:opacity-60"
+              >
+                <X className="w-3.5 h-3.5" /> Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveEdits}
+                disabled={savingEdits}
+                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-full text-xs font-semibold br-btn-primary cursor-pointer disabled:opacity-65"
+              >
+                {savingEdits ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" /> Saving...
+                  </>
+                ) : (
+                  <>
+                    <Save className="w-3.5 h-3.5" /> Save Changes
+                  </>
+                )}
+              </button>
+            </>
+          ) : (
+            <>
+              {isUnsaved && (
+                <button
+                  type="button"
+                  onClick={handleSaveNew}
+                  disabled={savingNewBrief}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-full text-xs font-semibold br-btn-primary cursor-pointer disabled:opacity-65"
+                  title="Save this analysis to your project history"
+                >
+                  {savingNewBrief ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" /> Saving...
+                    </>
+                  ) : (
+                    <>
+                      <Save className="w-3.5 h-3.5" /> Save Brief
+                    </>
+                  )}
+                </button>
+              )}
 
-          <button
-            type="button"
-            onClick={() => onDeleteBrief?.(brief.id)}
-            className="p-2 rounded-full br-btn-secondary text-[var(--br-missing-badge)] hover:bg-[var(--br-missing-bg)] cursor-pointer"
-            title="Delete brief"
-            aria-label="Delete brief"
-          >
-            <Trash2 className="w-4 h-4" />
-          </button>
+              <button
+                type="button"
+                onClick={enterEditMode}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold br-btn-secondary cursor-pointer"
+                title="Edit title, request, analysis, checklist, or email draft"
+              >
+                <Pencil className="w-3.5 h-3.5 text-[var(--br-primary)]" /> Edit
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setRightTab('email')}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold br-btn-primary cursor-pointer"
-          >
-            <Mail className="w-3.5 h-3.5" /> Draft Reply
-          </button>
+              {isUnsaved ? (
+                <button
+                  type="button"
+                  onClick={onDiscardUnsaved}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold br-btn-secondary text-[var(--br-missing-badge)] hover:bg-[var(--br-missing-bg)] cursor-pointer"
+                  title="Discard unsaved analysis"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Discard
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextStatus = brief.status === 'archived' ? 'active' : 'archived';
+                      onUpdateBrief?.(brief.id, { status: nextStatus });
+                      onToast?.(
+                        nextStatus === 'archived' ? 'Brief archived' : 'Brief restored to active',
+                        'info'
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold br-btn-secondary cursor-pointer"
+                  >
+                    {brief.status === 'archived' ? (
+                      <>
+                        <ArchiveRestore className="w-3.5 h-3.5" /> Restore
+                      </>
+                    ) : (
+                      <>
+                        <Archive className="w-3.5 h-3.5" /> Archive
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onDeleteBrief?.(brief.id)}
+                    className="p-2 rounded-full br-btn-secondary text-[var(--br-missing-badge)] hover:bg-[var(--br-missing-bg)] cursor-pointer"
+                    title="Delete brief"
+                    aria-label="Delete brief"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </>
+              )}
+            </>
+          )}
+
+          {!isEditing && (
+            <button
+              type="button"
+              onClick={() => setRightTab('email')}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold cursor-pointer ${
+                isUnsaved ? 'br-btn-secondary' : 'br-btn-primary'
+              }`}
+            >
+              <Mail className="w-3.5 h-3.5" /> Draft Reply
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Signature Project Analysis Summary Strip (Reference 2 highlight!) */}
+      {/* Inline edit mode status / error bar */}
+      {isEditing && (
+        <div
+          className={`rounded-2xl px-4 py-3 text-xs border flex items-center justify-between gap-3 ${
+            editError
+              ? 'bg-[var(--br-missing-bg)] border-[var(--br-missing-border)] text-[var(--br-missing-text)]'
+              : 'bg-[var(--br-primary-soft)]/70 border-[var(--br-border-strong)] text-[var(--br-text)]'
+          }`}
+        >
+          <span>
+            {editError ? (
+              <strong>{editError}</strong>
+            ) : (
+              <>
+                <strong>Edit Mode active:</strong> Modify any field across tabs — changes are preserved until you click <strong>Save Changes</strong> (no AI re-run).
+              </>
+            )}
+          </span>
+        </div>
+      )}
+
+      {/* Signature Project Analysis Summary Strip */}
       <div className="rounded-[24px] p-4 sm:p-5 br-card-elevated space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {(['confirmed', 'unclear', 'missing']).map((pillar) => {
+          {['confirmed', 'unclear', 'missing'].map((pillar) => {
             const meta = PILLAR_META[pillar];
             const Icon = meta.icon;
             const selected = rightTab === 'pillars' && pillarFilter === pillar;
@@ -384,20 +731,29 @@ export function SplitWorkspace({
           <span className="w-8 h-8 rounded-xl flex items-center justify-center bg-[var(--br-unclear-bg)] text-[var(--br-unclear-badge)] shrink-0 mt-0.5">
             <Lightbulb className="w-4 h-4" />
           </span>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--br-text-muted)]">
               AI Summary • Zero-Assumption Extraction
             </p>
-            <p className="text-xs sm:text-sm text-[var(--br-text-secondary)] leading-relaxed mt-0.5">
-              {brief.aiSummary}
-            </p>
+            {isEditing ? (
+              <textarea
+                value={editSummary}
+                onChange={(e) => setEditSummary(e.target.value)}
+                rows={3}
+                className="w-full mt-1.5 rounded-xl px-3 py-2 text-xs sm:text-sm br-input resize-y"
+              />
+            ) : (
+              <p className="text-xs sm:text-sm text-[var(--br-text-secondary)] leading-relaxed mt-0.5">
+                {brief.aiSummary}
+              </p>
+            )}
           </div>
         </div>
       </div>
 
       {/* SPLIT-SCREEN WORKSPACE */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* LEFT PANE: Original Client Request with Live Citation Highlights */}
+        {/* LEFT PANE: Original Client Request */}
         <section className="lg:col-span-5 rounded-[24px] br-card flex flex-col lg:sticky lg:top-24 overflow-hidden">
           <div className="px-5 py-3.5 border-b border-[var(--br-border)] flex items-center justify-between gap-2 bg-[var(--br-bg-elevated)]">
             <div>
@@ -405,79 +761,82 @@ export function SplitWorkspace({
                 Original Client Request
               </h2>
               <p className="text-[11px] text-[var(--br-text-muted)]">
-                Click any highlight to inspect its analysis card
+                {isEditing ? 'Editing original request text' : 'Click any highlight to inspect its analysis card'}
               </p>
             </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setShowHighlights((v) => !v)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-semibold br-btn-secondary cursor-pointer"
-                title={showHighlights ? 'Hide phrase highlights' : 'Show phrase highlights'}
-              >
-                {showHighlights ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                {showHighlights ? 'Hide' : 'Show'}
-              </button>
-              <button
-                type="button"
-                onClick={() => copyText(brief.rawText, 'raw', 'Original text copied!')}
-                className="p-1.5 rounded-full br-btn-secondary cursor-pointer"
-                title="Copy raw request"
-                aria-label="Copy raw request"
-              >
-                {copiedKey === 'raw' ? (
-                  <Check className="w-3.5 h-3.5 text-[var(--br-confirmed-badge)]" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
-                )}
-              </button>
-            </div>
-          </div>
-
-          <div
-            ref={sourcePaneRef}
-            className="p-5 text-sm sm:text-[15px] leading-[1.8] text-[var(--br-text)] whitespace-pre-wrap max-h-[540px] overflow-y-auto"
-          >
-            {renderHighlightedText(
-              brief.rawText,
-              brief.items,
-              showHighlights,
-              activeItemId,
-              handleSourceMarkClick
+            {!isEditing && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowHighlights((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-semibold br-btn-secondary cursor-pointer"
+                  title={showHighlights ? 'Hide phrase highlights' : 'Show phrase highlights'}
+                >
+                  {showHighlights ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  {showHighlights ? 'Hide' : 'Show'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => copyText(brief.rawText, 'raw', 'Original text copied!')}
+                  className="p-1.5 rounded-full br-btn-secondary cursor-pointer"
+                  title="Copy raw request"
+                  aria-label="Copy raw request"
+                >
+                  {copiedKey === 'raw' ? (
+                    <Check className="w-3.5 h-3.5 text-[var(--br-confirmed-badge)]" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
             )}
           </div>
+
+          {isEditing ? (
+            <div className="p-4">
+              <textarea
+                value={editRawText}
+                onChange={(e) => setEditRawText(e.target.value)}
+                rows={11}
+                className="w-full rounded-2xl px-4 py-3 text-sm leading-relaxed br-input resize-y"
+              />
+            </div>
+          ) : (
+            <div
+              ref={sourcePaneRef}
+              className="p-5 text-sm sm:text-[15px] leading-[1.8] text-[var(--br-text)] whitespace-pre-wrap max-h-[540px] overflow-y-auto"
+            >
+              {renderHighlightedText(
+                brief.rawText,
+                brief.items,
+                showHighlights,
+                activeItemId,
+                handleSourceMarkClick
+              )}
+            </div>
+          )}
 
           {/* Citation Legend */}
           <div className="px-5 py-3 border-t border-[var(--br-border)] bg-[var(--br-bg-elevated)] flex flex-wrap items-center gap-3 text-[11px] text-[var(--br-text-secondary)]">
             <span className="inline-flex items-center gap-1.5">
-              <span
-                className="w-2.5 h-2.5 rounded-sm"
-                style={{ backgroundColor: 'var(--br-confirmed-badge)' }}
-              />
+              <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: 'var(--br-confirmed-badge)' }} />
               Confirmed citation
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span
-                className="w-2.5 h-2.5 rounded-sm"
-                style={{ backgroundColor: 'var(--br-unclear-badge)' }}
-              />
+              <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: 'var(--br-unclear-badge)' }} />
               Unclear phrase
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <span
-                className="w-2.5 h-2.5 rounded-sm"
-                style={{ backgroundColor: 'var(--br-missing-badge)' }}
-              />
+              <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: 'var(--br-missing-badge)' }} />
               Missing (absent from text)
             </span>
           </div>
         </section>
 
-        {/* RIGHT PANE: Analysis Pillars & Interactive Email Draft */}
+        {/* RIGHT PANE: Analysis Pillars, Email Draft, Brief & Checklist */}
         <section className="lg:col-span-7 rounded-[24px] br-card overflow-hidden">
-          {/* Right pane tab bar */}
           <div className="px-4 sm:px-5 py-3 border-b border-[var(--br-border)] bg-[var(--br-bg-elevated)] flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-flex p-1 rounded-full bg-[var(--br-surface-soft)] border border-[var(--br-border)]">
+            <div className="inline-flex p-1 rounded-full bg-[var(--br-surface-soft)] border border-[var(--br-border)] flex-wrap">
               <button
                 type="button"
                 onClick={() => setRightTab('pillars')}
@@ -487,7 +846,7 @@ export function SplitWorkspace({
                     : 'text-[var(--br-text-secondary)] hover:text-[var(--br-text)]'
                 }`}
               >
-                Analysis Pillars ({brief.items.length})
+                Analysis Pillars ({displayItems.length})
               </button>
               <button
                 type="button"
@@ -500,6 +859,19 @@ export function SplitWorkspace({
               >
                 <Mail className="w-3.5 h-3.5" /> Email Draft
               </button>
+              {hasChecklistOrQuestions && (
+                <button
+                  type="button"
+                  onClick={() => setRightTab('extras')}
+                  className={`px-4 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer inline-flex items-center gap-1.5 ${
+                    rightTab === 'extras'
+                      ? 'br-btn-primary text-[#fffaf4]'
+                      : 'text-[var(--br-text-secondary)] hover:text-[var(--br-text)]'
+                  }`}
+                >
+                  <ListChecks className="w-3.5 h-3.5" /> Brief & Checklist
+                </button>
+              )}
             </div>
 
             {rightTab === 'pillars' && (
@@ -523,34 +895,50 @@ export function SplitWorkspace({
           </div>
 
           {rightTab === 'pillars' ? (
-            <div className="p-4 sm:p-5 space-y-3 max-h-[640px] overflow-y-auto">
+            <div className="p-4 sm:p-5 space-y-3 max-h-[660px] overflow-y-auto">
+              {isEditing && (
+                <div className="flex flex-wrap items-center gap-2 pb-1">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--br-text-muted)] mr-1">
+                    Add item:
+                  </span>
+                  {['confirmed', 'unclear', 'missing'].map((pillar) => (
+                    <button
+                      key={pillar}
+                      type="button"
+                      onClick={() => addEditItem(pillar)}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-[11px] font-semibold br-btn-secondary capitalize cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" /> {pillar}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {filteredItems.map((item) => {
                 const meta = PILLAR_META[item.pillar] || PILLAR_META.confirmed;
                 const Icon = meta.icon;
-                const isActive = activeItemId === item.id;
+                const isActive = !isEditing && activeItemId === item.id;
                 return (
                   <article
                     key={item.id}
                     onClick={() => jumpToCitation(item)}
-                    className={`rounded-2xl p-4 border transition cursor-pointer ${
-                      isActive
-                        ? 'ring-2 ring-[var(--br-primary)] shadow-md'
-                        : 'hover:shadow-sm'
-                    }`}
+                    className={`rounded-2xl p-4 border transition ${
+                      isEditing ? '' : 'cursor-pointer hover:shadow-sm'
+                    } ${isActive ? 'ring-2 ring-[var(--br-primary)] shadow-md' : ''}`}
                     style={{
                       backgroundColor: 'var(--br-surface)',
                       borderColor: isActive ? meta.badge : meta.border,
                     }}
                   >
                     <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-start gap-3 min-w-0">
+                      <div className="flex items-start gap-3 min-w-0 flex-1">
                         <span
                           className="w-8 h-8 rounded-full flex items-center justify-center text-white shrink-0 mt-0.5"
                           style={{ backgroundColor: meta.badge }}
                         >
                           <Icon className="w-4 h-4" />
                         </span>
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1 space-y-1.5">
                           <div className="flex flex-wrap items-center gap-2">
                             <span
                               className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full"
@@ -558,47 +946,108 @@ export function SplitWorkspace({
                             >
                               {meta.label}
                             </span>
-                            <span className="text-[11px] font-semibold text-[var(--br-text-muted)]">
-                              {item.category}
-                            </span>
+                            {isEditing ? (
+                              <input
+                                type="text"
+                                value={item.category || ''}
+                                onChange={(e) => updateEditItem(item.id, 'category', e.target.value)}
+                                placeholder="Category"
+                                className="rounded-lg px-2 py-0.5 text-[11px] font-semibold br-input"
+                              />
+                            ) : (
+                              <span className="text-[11px] font-semibold text-[var(--br-text-muted)]">
+                                {item.category}
+                              </span>
+                            )}
                           </div>
-                          <h3 className="font-display text-sm sm:text-[15px] font-bold text-[var(--br-text)] mt-1">
-                            {item.title}
-                          </h3>
+
+                          {isEditing ? (
+                            <input
+                              type="text"
+                              value={item.title || ''}
+                              onChange={(e) => updateEditItem(item.id, 'title', e.target.value)}
+                              placeholder="Item title"
+                              className="w-full rounded-xl px-3 py-1.5 text-sm font-bold br-input"
+                            />
+                          ) : (
+                            <h3 className="font-display text-sm sm:text-[15px] font-bold text-[var(--br-text)]">
+                              {item.title}
+                            </h3>
+                          )}
                         </div>
                       </div>
+
+                      {isEditing && (
+                        <button
+                          type="button"
+                          onClick={() => removeEditItem(item.id)}
+                          title="Remove item"
+                          className="p-1.5 rounded-lg text-[var(--br-missing-badge)] hover:bg-[var(--br-missing-bg)] cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
 
-                    <p className="text-xs sm:text-sm text-[var(--br-text-secondary)] mt-2 pl-11 leading-relaxed">
-                      {item.detail}
-                    </p>
-
-                    {item.citation ? (
-                      <div className="mt-2.5 ml-11 flex items-start gap-2 rounded-xl px-3 py-2 text-xs bg-[var(--br-bg-elevated)] border border-[var(--br-border)]">
-                        <Quote className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: meta.badge }} />
-                        <span className="italic text-[var(--br-text-secondary)]">
-                          “{item.citation}”
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="mt-2.5 ml-11 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium bg-[var(--br-missing-bg)] text-[var(--br-missing-text)] border border-[var(--br-missing-border)]">
-                        No citation — omitted from original client request
-                      </div>
-                    )}
-
-                    {item.question && (
-                      <div className="mt-2.5 ml-11 rounded-xl px-3 py-2 text-xs bg-[var(--br-primary-soft)]/55 border border-[var(--br-border)] text-[var(--br-text)]">
-                        <span className="font-bold text-[var(--br-primary)]">Suggested question: </span>
-                        {item.question}
-                      </div>
-                    )}
+                    <div className="mt-2 pl-11 space-y-2">
+                      {isEditing ? (
+                        <>
+                          <textarea
+                            value={item.detail || ''}
+                            onChange={(e) => updateEditItem(item.id, 'detail', e.target.value)}
+                            placeholder="Description / impact"
+                            rows={2}
+                            className="w-full rounded-xl px-3 py-1.5 text-xs sm:text-sm br-input resize-y"
+                          />
+                          <input
+                            type="text"
+                            value={item.citation || ''}
+                            onChange={(e) =>
+                              updateEditItem(item.id, 'citation', e.target.value || null)
+                            }
+                            placeholder="Exact citation quote (optional)"
+                            className="w-full rounded-xl px-3 py-1.5 text-xs br-input"
+                          />
+                          {item.pillar !== 'confirmed' && (
+                            <input
+                              type="text"
+                              value={item.question || ''}
+                              onChange={(e) => updateEditItem(item.id, 'question', e.target.value)}
+                              placeholder="Suggested clarifying question"
+                              className="w-full rounded-xl px-3 py-1.5 text-xs br-input"
+                            />
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <p className="text-xs sm:text-sm text-[var(--br-text-secondary)] leading-relaxed">
+                            {item.detail}
+                          </p>
+                          {item.citation ? (
+                            <div className="flex items-start gap-2 rounded-xl px-3 py-2 text-xs bg-[var(--br-bg-elevated)] border border-[var(--br-border)]">
+                              <Quote className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: meta.badge }} />
+                              <span className="italic text-[var(--br-text-secondary)]">“{item.citation}”</span>
+                            </div>
+                          ) : (
+                            <div className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium bg-[var(--br-missing-bg)] text-[var(--br-missing-text)] border border-[var(--br-missing-border)]">
+                              No citation — omitted from original client request
+                            </div>
+                          )}
+                          {item.question && (
+                            <div className="rounded-xl px-3 py-2 text-xs bg-[var(--br-primary-soft)]/55 border border-[var(--br-border)] text-[var(--br-text)]">
+                              <span className="font-bold text-[var(--br-primary)]">Suggested question: </span>
+                              {item.question}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
                   </article>
                 );
               })}
             </div>
-          ) : (
+          ) : rightTab === 'email' ? (
             <div className="p-4 sm:p-5 space-y-4">
-              {/* Tone + Length Controls (mirroring Reference 1!) */}
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="inline-flex p-1 rounded-full bg-[var(--br-surface-soft)] border border-[var(--br-border)]">
                   {TONE_MODES.map((m) => (
@@ -635,7 +1084,6 @@ export function SplitWorkspace({
                 </div>
               </div>
 
-              {/* Select which open questions to include */}
               {openItems.length > 0 && (
                 <div className="rounded-2xl p-3.5 bg-[var(--br-bg-elevated)] border border-[var(--br-border)]">
                   <p className="text-[11px] font-bold uppercase tracking-wider text-[var(--br-text-muted)] mb-2">
@@ -662,7 +1110,7 @@ export function SplitWorkspace({
                           }
                         >
                           <Check className={`w-3 h-3 ${active ? 'opacity-100' : 'opacity-0'}`} />
-                          {item.category}
+                          {getSpecificItemLabel(item)}
                         </button>
                       );
                     })}
@@ -670,7 +1118,6 @@ export function SplitWorkspace({
                 </div>
               )}
 
-              {/* Subject line */}
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <label className="text-[11px] font-bold uppercase tracking-wider text-[var(--br-text-muted)]">
@@ -693,15 +1140,15 @@ export function SplitWorkspace({
                 />
               </div>
 
-              {/* Editable Email Body */}
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-[var(--br-text-muted)] mb-1.5">
                   Editable Client Reply
                 </label>
                 <textarea
-                  value={draftBody}
+                  value={isEditing ? editDraftEmail : draftBody}
                   onChange={(e) => {
-                    setDraftBody(e.target.value);
+                    if (isEditing) setEditDraftEmail(e.target.value);
+                    else setDraftBody(e.target.value);
                     setUserEditedDraft(true);
                   }}
                   rows={12}
@@ -709,7 +1156,6 @@ export function SplitWorkspace({
                 />
               </div>
 
-              {/* Action buttons */}
               <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
                 <button
                   type="button"
@@ -722,16 +1168,9 @@ export function SplitWorkspace({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={openInMailClient}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-semibold br-btn-secondary cursor-pointer"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" /> Open in Mail
-                  </button>
-                  <button
-                    type="button"
                     onClick={() =>
                       copyText(
-                        `Subject: ${draftSubject}\n\n${draftBody}`,
+                        `Subject: ${draftSubject}\n\n${isEditing ? editDraftEmail : draftBody}`,
                         'email',
                         'Email draft copied to clipboard!'
                       )
@@ -750,6 +1189,159 @@ export function SplitWorkspace({
                   </button>
                 </div>
               </div>
+            </div>
+          ) : (
+            <div className="p-4 sm:p-5 space-y-5 max-h-[660px] overflow-y-auto">
+              {/* Discovery Checklist */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-sm font-bold text-[var(--br-text)] flex items-center gap-2">
+                    <ListChecks className="w-4 h-4 text-[var(--br-primary)]" /> Discovery Checklist
+                  </h3>
+                  {isEditing && (
+                    <button
+                      type="button"
+                      onClick={() => setEditChecklist((prev) => [...prev, ''])}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold br-btn-secondary cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" /> Add Item
+                    </button>
+                  )}
+                </div>
+
+                {isEditing ? (
+                  <div className="space-y-2">
+                    {editChecklist.map((entry, idx) => (
+                      <div key={`chk-edit-${idx}`} className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={entry}
+                          onChange={(e) =>
+                            setEditChecklist((prev) =>
+                              prev.map((v, i) => (i === idx ? e.target.value : v))
+                            )
+                          }
+                          placeholder="Checklist item"
+                          className="flex-1 rounded-xl px-3 py-2 text-xs sm:text-sm br-input"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditChecklist((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="p-1.5 rounded-lg text-[var(--br-missing-badge)] hover:bg-[var(--br-missing-bg)] cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (brief.checklist || []).length > 0 ? (
+                  <ul className="space-y-2">
+                    {brief.checklist.map((entry, idx) => (
+                      <li
+                        key={`chk-${idx}`}
+                        className="flex items-start gap-2.5 rounded-xl px-3.5 py-2.5 bg-[var(--br-bg-elevated)] border border-[var(--br-border)] text-xs sm:text-sm text-[var(--br-text-secondary)]"
+                      >
+                        <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[var(--br-confirmed-badge)]" />
+                        <span>{listItemToString(entry)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-xs text-[var(--br-text-muted)] italic">No checklist items yet.</p>
+                )}
+              </div>
+
+              {/* Clarifying Questions */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-sm font-bold text-[var(--br-text)] flex items-center gap-2">
+                    <HelpCircle className="w-4 h-4 text-[var(--br-unclear-badge)]" /> Clarifying Questions
+                  </h3>
+                  {isEditing && (
+                    <button
+                      type="button"
+                      onClick={() => setEditQuestions((prev) => [...prev, ''])}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold br-btn-secondary cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" /> Add Question
+                    </button>
+                  )}
+                </div>
+
+                {isEditing ? (
+                  <div className="space-y-2">
+                    {editQuestions.map((q, idx) => (
+                      <div key={`q-edit-${idx}`} className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={q}
+                          onChange={(e) =>
+                            setEditQuestions((prev) =>
+                              prev.map((v, i) => (i === idx ? e.target.value : v))
+                            )
+                          }
+                          placeholder="Clarifying question"
+                          className="flex-1 rounded-xl px-3 py-2 text-xs sm:text-sm br-input"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditQuestions((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="p-1.5 rounded-lg text-[var(--br-missing-badge)] hover:bg-[var(--br-missing-bg)] cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (brief.questions || []).length > 0 ? (
+                  <ol className="space-y-2">
+                    {brief.questions.map((q, idx) => (
+                      <li
+                        key={`q-${idx}`}
+                        className="flex items-start gap-2.5 rounded-xl px-3.5 py-2.5 bg-[var(--br-unclear-bg)]/60 border border-[var(--br-unclear-border)] text-xs sm:text-sm text-[var(--br-text)]"
+                      >
+                        <span className="font-bold text-[var(--br-unclear-text)] shrink-0">
+                          {idx + 1}.
+                        </span>
+                        <span>{listItemToString(q)}</span>
+                      </li>
+                    ))}
+                  </ol>
+                ) : (
+                  <p className="text-xs text-[var(--br-text-muted)] italic">No extra questions yet.</p>
+                )}
+              </div>
+
+              {brief.structuredBrief && Object.keys(brief.structuredBrief).length > 0 && (
+                <div className="space-y-2.5">
+                  <h3 className="font-display text-sm font-bold text-[var(--br-text)]">
+                    Structured Brief Details
+                  </h3>
+                  <div className="grid grid-cols-1 gap-2.5">
+                    {Object.entries(brief.structuredBrief).map(([key, value]) => (
+                      <div
+                        key={key}
+                        className="rounded-xl px-3.5 py-2.5 bg-[var(--br-bg-elevated)] border border-[var(--br-border)] text-xs"
+                      >
+                        <p className="font-bold uppercase tracking-wider text-[10px] text-[var(--br-text-muted)] mb-1">
+                          {key.replace(/([A-Z])/g, ' $1').replace(/_/g, ' ')}
+                        </p>
+                        <p className="text-[var(--br-text-secondary)] whitespace-pre-wrap leading-relaxed">
+                          {typeof value === 'string'
+                            ? value
+                            : Array.isArray(value)
+                            ? value.map((v) => (typeof v === 'string' ? `• ${v}` : `• ${JSON.stringify(v)}`)).join('\n')
+                            : JSON.stringify(value, null, 2)}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </section>

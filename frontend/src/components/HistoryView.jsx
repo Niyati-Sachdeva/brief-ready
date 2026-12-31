@@ -11,7 +11,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { countPillars } from '../services/mockEngine';
+import { getBriefCounts } from '../services/mockEngine';
 
 export function HistoryView({
   briefs,
@@ -93,7 +93,7 @@ export function HistoryView({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {filtered.map((brief) => {
-            const c = countPillars(brief.items);
+            const c = getBriefCounts(brief);
             return (
               <article
                 key={brief.id}

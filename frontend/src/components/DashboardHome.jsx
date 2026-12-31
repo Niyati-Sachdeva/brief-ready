@@ -8,13 +8,15 @@ import {
   FileText,
   HelpCircle,
   Lightbulb,
+  Lock,
+  LogIn,
   Sparkles,
   Upload,
   XCircle,
 } from 'lucide-react';
 import { HeroClipboardIllustration } from './WaveBackdrop';
 import { SAMPLE_REQUESTS } from '../data/seedData';
-import { countPillars } from '../services/mockEngine';
+import { getBriefCounts } from '../services/mockEngine';
 
 function formatRelativeDate(iso) {
   const diffMs = Date.now() - new Date(iso).getTime();
@@ -31,6 +33,10 @@ function formatRelativeDate(iso) {
 
 export function DashboardHome({
   briefs,
+  isGuest = false,
+  guestRemaining = 0,
+  guestMax = 5,
+  onOpenAuth,
   onNavigate,
   onSelectBrief,
   onLoadSample,
@@ -38,11 +44,11 @@ export function DashboardHome({
 }) {
   const fileRef = useRef(null);
   const featuredBrief = briefs[0] || null;
-  const featuredCounts = featuredBrief ? countPillars(featuredBrief.items) : { confirmed: 0, unclear: 0, missing: 0 };
+  const featuredCounts = featuredBrief ? getBriefCounts(featuredBrief) : { confirmed: 0, unclear: 0, missing: 0 };
 
   const totals = briefs.reduce(
     (acc, b) => {
-      const c = countPillars(b.items);
+      const c = getBriefCounts(b);
       acc.confirmed += c.confirmed;
       acc.unclear += c.unclear;
       acc.missing += c.missing;
@@ -322,22 +328,54 @@ export function DashboardHome({
           </div>
         </div>
 
-        {/* Recent Briefs card */}
+        {/* Recent Briefs card (hidden behind guest prompt in Guest Mode) */}
         <div className="xl:col-span-4 rounded-[26px] p-5 br-card flex flex-col">
           <div className="flex items-center justify-between mb-4">
             <h2 className="font-display text-base font-bold text-[var(--br-text)]">
-              Recent Briefs
+              {isGuest ? 'Guest Mode' : 'Recent Briefs'}
             </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('history')}
-              className="text-xs font-semibold text-[var(--br-primary)] hover:underline inline-flex items-center gap-1 cursor-pointer"
-            >
-              See all <ArrowRight className="w-3 h-3" />
-            </button>
+            {!isGuest && (
+              <button
+                type="button"
+                onClick={() => onNavigate('history')}
+                className="text-xs font-semibold text-[var(--br-primary)] hover:underline inline-flex items-center gap-1 cursor-pointer"
+              >
+                See all <ArrowRight className="w-3 h-3" />
+              </button>
+            )}
           </div>
 
-          {briefs.length === 0 ? (
+          {isGuest ? (
+            <div className="flex-1 flex flex-col justify-between gap-4 rounded-2xl p-4 bg-[var(--br-bg-elevated)] border border-[var(--br-border)]">
+              <div className="space-y-2.5">
+                <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-[var(--br-primary-soft)] text-[var(--br-primary)]">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <p className="font-display text-sm font-bold text-[var(--br-text)]">
+                  Temporary Session Active
+                </p>
+                <p className="text-xs text-[var(--br-text-secondary)] leading-relaxed">
+                  You have <strong>{guestRemaining} of {guestMax}</strong> analyses left in this session. Nothing is stored — history is forgotten once you leave.
+                </p>
+              </div>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth?.('signup')}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-full py-2.5 px-4 text-xs font-semibold br-btn-primary cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5" /> Create Free Account
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenAuth?.('login')}
+                  className="w-full rounded-full py-2 px-4 text-xs font-semibold br-btn-secondary cursor-pointer"
+                >
+                  Already have an account? Sign In
+                </button>
+              </div>
+            </div>
+          ) : briefs.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center py-8">
               <FileText className="w-8 h-8 text-[var(--br-text-muted)] mb-2" />
               <p className="text-xs text-[var(--br-text-muted)]">No analyzed briefs yet.</p>
@@ -345,7 +383,7 @@ export function DashboardHome({
           ) : (
             <div className="space-y-2.5 flex-1">
               {briefs.slice(0, 4).map((brief) => {
-                const c = countPillars(brief.items);
+                const c = getBriefCounts(brief);
                 return (
                   <button
                     key={brief.id}

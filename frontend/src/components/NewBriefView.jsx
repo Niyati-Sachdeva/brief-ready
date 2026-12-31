@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   FileEdit,
   Loader2,
+  Lock,
+  LogIn,
   Mic,
   MicOff,
   Paperclip,
@@ -15,6 +17,10 @@ export function NewBriefView({
   initialDraft,
   defaultTone = 'professional',
   defaultLength = 'standard',
+  isGuest = false,
+  guestRemaining = 0,
+  guestMax = 5,
+  onOpenAuth,
   onAnalyze,
   analyzing,
   onToast,
@@ -93,8 +99,14 @@ export function NewBriefView({
     onToast?.('Listening... speak your client notes.', 'info');
   };
 
+  const guestLimitReached = isGuest && guestRemaining <= 0;
+
   const handleSubmit = (e) => {
     e.preventDefault();
+    if (guestLimitReached) {
+      onToast?.('Guest limit reached. Sign in to keep analyzing with unlimited history!', 'error');
+      return;
+    }
     if (rawText.trim().length < 20) {
       onToast?.('Paste at least a sentence or two of the client request to analyze.', 'error');
       return;
@@ -258,12 +270,16 @@ export function NewBriefView({
 
               <button
                 type="submit"
-                disabled={analyzing}
-                className="inline-flex items-center gap-2 rounded-full pl-5 pr-4 py-2.5 text-sm font-semibold br-btn-primary cursor-pointer disabled:opacity-65"
+                disabled={analyzing || guestLimitReached}
+                className="inline-flex items-center gap-2 rounded-full pl-5 pr-4 py-2.5 text-sm font-semibold br-btn-primary cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 {analyzing ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" /> Analyzing...
+                  </>
+                ) : guestLimitReached ? (
+                  <>
+                    <Lock className="w-4 h-4" /> Limit Reached
                   </>
                 ) : (
                   <>
@@ -274,6 +290,39 @@ export function NewBriefView({
             </div>
           </div>
         </div>
+
+        {/* Guest session rate-limit banner */}
+        {isGuest && (
+          <div
+            className={`mt-4 rounded-2xl p-4 border flex flex-wrap items-center justify-between gap-3 text-xs ${
+              guestLimitReached
+                ? 'bg-[var(--br-missing-bg)] border-[var(--br-missing-border)] text-[var(--br-missing-text)]'
+                : 'bg-[var(--br-bg-elevated)] border-[var(--br-border)] text-[var(--br-text-secondary)]'
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <Lock className="w-4 h-4 shrink-0" />
+              <span>
+                {guestLimitReached ? (
+                  <>
+                    <strong>You used all {guestMax} free guest analyses.</strong> Sign in or create an account for unlimited scoping and saved history.
+                  </>
+                ) : (
+                  <>
+                    <strong>Guest Mode:</strong> {guestRemaining} of {guestMax} temporary analyses left. Results are not saved to history.
+                  </>
+                )}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenAuth?.(guestLimitReached ? 'signup' : 'login')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[11px] font-bold br-btn-primary cursor-pointer"
+            >
+              <LogIn className="w-3 h-3" /> {guestLimitReached ? 'Create Account' : 'Sign In'}
+            </button>
+          </div>
+        )}
 
         {/* Loading overlay when running AI analysis */}
         {analyzing && (

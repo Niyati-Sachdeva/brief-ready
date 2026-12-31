@@ -5,8 +5,8 @@
 const VAGUE_PATTERNS = [
   { regex: /\b(modern|clean|cleaner|sleek|amazing|beautiful|colorful|gen-z|minimal|aesthetic|stunning|awesome)\b/i, category: 'Design Direction', label: 'Subjective visual description', question: 'Do you have brand guidelines, Figma files, or 1–2 reference sites showing the exact visual style you prefer?' },
   { regex: /\b(super fast|fast|quick|snappy|scalable|high performance|blazing|smooth)\b/i, category: 'Performance', label: 'Unquantified performance expectation', question: 'What concrete speed or traffic targets do you expect (e.g., concurrent users, Lighthouse score, or response time)?' },
-  { regex: /\b(reasonable|affordable|cheap|flexible budget|not too expensive|fair price|within budget)\b/i, category: 'Budget', label: 'Undefined budget range', question: 'Could you share a target budget range so I can propose the right scope and phasing?' },
-  { regex: /\b(asap|soon|sometime next month|next month|maybe next week|whenever|probably q[1-4]|no rush|urgent)\b/i, category: 'Timeline', label: 'Unfixed timeline or launch date', question: 'Do you have a firm deadline or milestone date we should work backward from?' },
+  { regex: /\b(budget is good|good budget|decent budget|reasonable|affordable|cheap|flexible budget|open budget|not too expensive|fair price|within budget|you can tell me|u can tell me|quote me|lump\s?sum)\b/i, category: 'Budget', label: 'Undefined or non-numeric budget description', question: 'Could you share a target numeric budget range (or confirm whether you prefer fixed lump-sum vs. milestone pricing)?' },
+  { regex: /\b(\d+\s*(?:day|days|week|weeks|month|months)\s*if possible|asap|soon|sometime next month|next month|maybe next week|whenever|probably q[1-4]|no rush|urgent|if possible)\b/i, category: 'Timeline', label: 'Flexible or conditional target timeline', question: 'Is this timeline a hard deadline or a flexible target, and what is your MVP cutoff if scope needs phasing?' },
   { regex: /\b(maybe|possibly|nice to have|might want|could also|eventually|somehow|sort of|kind of|later on)\b/i, category: 'Optional Scope', label: 'Tentative / optional feature mention', question: 'Should this be included in the initial MVP launch, or scoped separately as a phase-2 enhancement?' },
   { regex: /\b(secure|security is very important|safe|protected|private)\b/i, category: 'Security', label: 'Broad security requirement without specs', question: 'Are there specific security requirements you need (e.g., 2FA/SSO, role-based access, audit logs, or compliance standards)?' },
 ];
@@ -15,18 +15,20 @@ const CONFIRMED_PATTERNS = [
   { regex: /\b(login|sign up|signup|sign in|authentication|auth|google oauth|oauth|sso|email login|otp)\b/i, category: 'Authentication', title: 'User account authentication flow' },
   { regex: /\b(stripe|razorpay|upi|paypal|checkout|payment|payments|pay online|billing|subscription|paid)\b/i, category: 'Payments', title: 'Online payment / billing integration' },
   { regex: /\b(admin|admin dashboard|dashboard|cms|backoffice|manage products|inventory)\b/i, category: 'Admin Panel', title: 'Admin dashboard & management panel' },
-  { regex: /\b(mobile|responsive|ios|android|tablet|web app|website|portal|landing page)\b/i, category: 'Platform', title: 'Target platform / device experience' },
+  { regex: /\b(mobile|responsive|ios|android|tablet|web app|website|portal|landing page|app)\b/i, category: 'Platform', title: 'Target platform / application type' },
   { regex: /\b(cart|checkout|products|catalog|orders|store|e-commerce|ecommerce|shop)\b/i, category: 'E-commerce', title: 'Storefront & ordering workflow' },
   { regex: /\b(qr|ticket|register|registration|schedule|scan|event|attendees)\b/i, category: 'Event Flow', title: 'Event registration & ticketing workflow' },
-  { regex: /\b(kanban|task|milestone|comment|approve|time tracking|notification|notifications|chat|email)\b/i, category: 'Core Features', title: 'Requested functional feature module' },
+  { regex: /\b(meditation|journal|journaling|therapeutic|therapy|sessions?|wellness|fitness|workout|tracker|streak|habit|reminders?)\b/i, category: 'Core Features', title: 'Requested domain-specific user features' },
+  { regex: /\b(kanban|task|milestone|comment|approve|time tracking|notification|notifications|chat|email)\b/i, category: 'Workflow Features', title: 'Requested functional workflow module' },
   { regex: /\b(slack|notion|whatsapp|zapier|google sheets|api|webhook|crm|analytics)\b/i, category: 'Integrations', title: 'Third-party integration mentioned' },
   { regex: /\b(\d[\d,]*\s*(?:users|students|clients|team members|employees|customers|members|products|skus|pages))\b/i, category: 'Scale', title: 'Explicit audience or scale indicator' },
+  { regex: /\b(\d+\s*(?:day|days|week|weeks|month|months))\b/i, category: 'Timeline', title: 'Target build duration mentioned' },
 ];
 
 const MISSING_CHECKS = [
   {
     id: 'miss-budget',
-    check: /\b(\$|₹|usd|inr|rs\.?|budget|k\b|dollars|rupees|eur|€|£)\b/i,
+    check: /\b(\$|₹|usd|inr|rs\.?|budget|k\b|dollars|rupees|eur|€|£|lump\s?sum)\b/i,
     category: 'Budget',
     title: 'Explicit budget range not specified',
     detail: 'No numeric budget or investment bracket was mentioned in the request.',
@@ -34,10 +36,10 @@ const MISSING_CHECKS = [
   },
   {
     id: 'miss-deadline',
-    check: /\b(january|february|march|april|may|june|july|august|september|october|november|december|deadline|launch date|by \d{1,2}|q[1-4]\s*20\d{2}|20\d{2}-\d{2}-\d{2})\b/i,
+    check: /\b(january|february|march|april|may|june|july|august|september|october|november|december|deadline|launch date|by \d{1,2}|q[1-4]\s*20\d{2}|20\d{2}-\d{2}-\d{2}|\d+\s*(?:day|days|week|weeks|month|months))\b/i,
     category: 'Timeline',
     title: 'Firm delivery deadline not stated',
-    detail: 'No specific calendar date or milestone schedule is defined.',
+    detail: 'No specific calendar date, build duration, or milestone schedule is defined.',
     question: 'Do you have a fixed target launch date or key milestones we should plan around?',
   },
   {
@@ -73,23 +75,24 @@ function splitSentences(text) {
     .filter((s) => s.length > 6);
 }
 
+function snapWordSlice(text, startIdx, endIdx) {
+  let start = Math.max(0, startIdx);
+  let end = Math.min(text.length, endIdx);
+  // Move start backward/forward so we never chop a word in half
+  while (start > 0 && !/\s/.test(text[start - 1]) && startIdx - start < 24) {
+    start -= 1;
+  }
+  while (end < text.length && !/\s/.test(text[end]) && end - endIdx < 24) {
+    end += 1;
+  }
+  return text.slice(start, end).replace(/^[,.;:\s]+|[,.;:\s]+$/g, '');
+}
+
 function extractPhrase(sentence, regex) {
   const match = sentence.match(regex);
-  if (!match) return sentence.slice(0, 90);
+  if (!match) return snapWordSlice(sentence, 0, Math.min(sentence.length, 90));
   const idx = match.index ?? 0;
-  const start = Math.max(0, idx - 22);
-  const end = Math.min(sentence.length, idx + match[0].length + 28);
-  let snippet = sentence.slice(start, end).trim();
-  // Snap cleanly inside the original text without ellipses so highlighting matches verbatim
-  if (start > 0) {
-    const firstSpace = snippet.indexOf(' ');
-    if (firstSpace !== -1 && firstSpace < 14) snippet = snippet.slice(firstSpace + 1);
-  }
-  if (end < sentence.length) {
-    const lastSpace = snippet.lastIndexOf(' ');
-    if (lastSpace !== -1 && snippet.length - lastSpace < 16) snippet = snippet.slice(0, lastSpace);
-  }
-  return snippet.replace(/^[,.;:\s]+|[,.;:\s]+$/g, '');
+  return snapWordSlice(sentence, idx - 22, idx + match[0].length + 28);
 }
 
 export function deriveTitle(rawText) {
@@ -118,11 +121,20 @@ export function analyzeBriefLocally({ rawText, title, clientName, tone = 'profes
   const usedConfirmedCats = new Set();
   const usedCitations = new Set();
 
+  // Check if a timeline duration/date exists so we don't flag both Unclear/Confirmed Timeline AND Missing Timeline
+  const hasAnyTimeline = /\b(\d+\s*(?:day|days|week|weeks|month|months)|january|february|march|april|may|june|july|august|september|october|november|december|deadline|launch date|by \d{1,2}|q[1-4]\s*20\d{2}|20\d{2}-\d{2}-\d{2})\b/i.test(text);
+  const hasAnyBudgetMention = /\b(budget|lump\s?sum|\$|₹|usd|inr|rs\.?|dollars|rupees|eur|€|£)\b/i.test(text);
+  const hasNumericBudget = /\b(\$\s?\d|₹\s?\d|\d+\s?(?:k|usd|inr|rs|dollars|rupees|eur|€|£))\b/i.test(text);
+
   // Extract Confirmed items verbatim from client text
   for (const sentence of sentences) {
     for (const rule of CONFIRMED_PATTERNS) {
       if (usedConfirmedCats.has(rule.category)) continue;
       if (rule.regex.test(sentence)) {
+        // If timeline is qualified with "if possible" / "maybe", let Unclear handle it instead of Confirmed
+        if (rule.category === 'Timeline' && /\b(if possible|maybe|probably|roughly|around|hopefully)\b/i.test(sentence)) {
+          continue;
+        }
         const citation = extractPhrase(sentence, rule.regex);
         if (citation && !usedCitations.has(citation.toLowerCase())) {
           usedConfirmedCats.add(rule.category);
@@ -163,9 +175,25 @@ export function analyzeBriefLocally({ rawText, title, clientName, tone = 'profes
     }
   }
 
+  // If budget or lump-sum is mentioned without a numeric amount, flag it as Unclear (not Missing)
+  if (hasAnyBudgetMention && !hasNumericBudget && !usedUnclearCats.has('Budget')) {
+    const budgetSentence = sentences.find((s) => /\b(budget|lump\s?sum)\b/i.test(s)) || text;
+    const citation = extractPhrase(budgetSentence, /\b(budget|lump\s?sum)\b/i);
+    usedUnclearCats.add('Budget');
+    items.push({
+      id: `u-${items.length + 1}`,
+      pillar: 'unclear',
+      category: 'Budget',
+      title: 'Budget mentioned without numeric range',
+      citation,
+      detail: `Client references budget/pricing ("${citation}") without stating an actual figure or range.`,
+      question: 'What exact budget range or lump-sum cap have you allocated for this project?',
+    });
+  }
+
   // Ensure at least 1 confirmed item if text has content
   if (!items.some((i) => i.pillar === 'confirmed') && sentences.length > 0) {
-    const first = sentences[0].slice(0, 90).replace(/[,.;:\s]+$/, '');
+    const first = snapWordSlice(sentences[0], 0, Math.min(sentences[0].length, 90));
     items.unshift({
       id: 'c-1',
       pillar: 'confirmed',
@@ -178,6 +206,8 @@ export function analyzeBriefLocally({ rawText, title, clientName, tone = 'profes
 
   // Check Missing critical technical/project specs (zero citation — not present in source)
   for (const rule of MISSING_CHECKS) {
+    if (rule.id === 'miss-deadline' && hasAnyTimeline) continue;
+    if (rule.id === 'miss-budget' && hasAnyBudgetMention) continue;
     if (!rule.check.test(text)) {
       items.push({
         id: `m-${items.length + 1}`,
@@ -222,6 +252,62 @@ export function countPillars(items = []) {
   );
 }
 
+export function getBriefCounts(brief) {
+  const computed = countPillars(brief?.items || []);
+  const s = brief?.statistics;
+  if (s && typeof s === 'object') {
+    return {
+      confirmed: Number.isFinite(Number(s.confirmed)) ? Number(s.confirmed) : computed.confirmed,
+      unclear: Number.isFinite(Number(s.unclear)) ? Number(s.unclear) : computed.unclear,
+      missing: Number.isFinite(Number(s.missing)) ? Number(s.missing) : computed.missing,
+    };
+  }
+  return computed;
+}
+
+const GENERIC_CATEGORY_NAMES = new Set([
+  'missing decision',
+  'missing detail',
+  'ambiguity',
+  'requirement',
+  'clarification',
+  'unclear',
+  'missing',
+  'confirmed',
+  'other',
+  'general',
+]);
+
+export function getSpecificItemLabel(item) {
+  const rawCat = String(item?.category || '').trim();
+  if (rawCat && !GENERIC_CATEGORY_NAMES.has(rawCat.toLowerCase())) {
+    return rawCat;
+  }
+  const source = `${item?.title || ''} ${item?.detail || ''} ${item?.question || ''}`;
+  if (/\b(deadline|timeline|launch date|delivery|schedule|milestone|days|weeks|months|duration|time\s?frame)\b/i.test(source)) return 'Deadline & Timeline';
+  if (/\b(budget|cost|price|pricing|fee|lump\s?sum|quote|spend|invest)\b/i.test(source)) return 'Budget';
+  if (/\b(stripe|razorpay|upi|paypal|gateway|checkout|refund|billing|subscription|invoice|tax|gst)\b/i.test(source)) return 'Payments & Tax';
+  if (/\b(login|sign\s?up|auth|oauth|sso|otp|2fa|password|verification)\b/i.test(source)) return 'Authentication';
+  if (/\b(role|roles|permission|rbac|admin|access control|volunteer|staff|tenant)\b/i.test(source)) return 'User Roles & Permissions';
+  if (/\b(figma|design|wireframe|brand|logo|ui\/ux|theme|color|aesthetic|mockup|copywriting|asset)\b/i.test(source)) return 'Design Assets';
+  if (/\b(host|hosting|domain|deploy|deployment|aws|vercel|server|cloud|database|postgres|storage|maintenance|support|sla)\b/i.test(source)) return 'Hosting & Deployment';
+  if (/\b(security|encrypt|compliance|gdpr|soc\s?2|privacy|audit)\b/i.test(source)) return 'Security';
+  if (/\b(slack|notion|whatsapp|api|webhook|integrat|sync|third[- ]party|analytics|crm)\b/i.test(source)) return 'Integrations';
+  if (/\b(speed|fast|performance|lighthouse|latency|load|traffic|concurrent|scale|users|sku|volume)\b/i.test(source)) return 'Scale & Performance';
+  if (/\b(shipping|delivery zone|carrier|warehouse|inventory|variant)\b/i.test(source)) return 'Shipping & Catalog';
+  if (/\b(mobile|ios|android|responsive|browser|offline|platform|device|web app)\b/i.test(source)) return 'Platform & Devices';
+  if (/\b(notification|push|email|sms|alert|reminder)\b/i.test(source)) return 'Notifications';
+  if (/\b(content|cms|upload|file type|size limit|version|video|media)\b/i.test(source)) return 'Content & Files';
+  if (/\b(scope|mvp|phase|priority|optional|nice to have)\b/i.test(source)) return 'MVP Scope';
+
+  const cleanTitle = String(item?.title || '').trim();
+  const isPlaceholder = /^(missing decision|ambiguity|requirement)\s*#?\d*$/i.test(cleanTitle);
+  if (cleanTitle && !isPlaceholder) {
+    return cleanTitle.length > 32 ? `${cleanTitle.slice(0, 32).replace(/\s+\S*$/, '')}…` : cleanTitle;
+  }
+  return item?.pillar === 'missing' ? 'Additional Project Detail' : 'Scope Clarification';
+}
+
 export function generateEmailDraft(brief, { tone = 'professional', length = 'standard', includedIds } = {}) {
   if (!brief) return { subject: '', body: '' };
   const confirmed = brief.items.filter((i) => i.pillar === 'confirmed');
@@ -249,18 +335,49 @@ export function generateEmailDraft(brief, { tone = 'professional', length = 'sta
           .join('\n')
       : '- Initial project overview reviewed';
 
-  const questionLines = openItems.map((item, idx) => {
-    const baseQ = item.question || `Could you clarify details around "${item.title}"?`;
-    if (length === 'short') {
-      return `${idx + 1}. ${item.category}: ${baseQ}`;
-    }
-    if (length === 'long') {
-      const refNote = item.citation ? ` (you mentioned "${item.citation}")` : '';
-      return `${idx + 1}. ${item.title}${refNote}\n   ${baseQ}\n   Why this helps: ${item.detail}`;
-    }
-    const refTag = item.citation ? ` (re: "${item.citation}")` : '';
-    return `${idx + 1}. [${item.category}] ${baseQ}${refTag}`;
-  });
+  const questionLines =
+    openItems.length > 0
+      ? openItems.map((item, idx) => {
+          const label = getSpecificItemLabel(item);
+          const rawTitle = String(item.title || '').trim();
+          const isPlaceholderTitle = /^(missing decision|ambiguity|requirement)\s*#?\d*$/i.test(rawTitle);
+          const cleanTitle = isPlaceholderTitle ? '' : rawTitle;
+          const cleanedTopic = cleanTitle
+            .replace(/\s+(?:not specified|not stated|not defined|not mentioned|missing|unknown|undefined|unclear)\.?$/i, '')
+            .replace(/^(?:missing|no|undefined|unfixed|unspecified|explicit)\s+/i, '')
+            .trim();
+          const topicPhrase = cleanedTopic
+            ? `${cleanedTopic.charAt(0).toLowerCase()}${cleanedTopic.slice(1)}`
+            : label.toLowerCase();
+          const rawQ = String(item.question || '').trim();
+          const hasUsefulQuestion =
+            rawQ &&
+            !/^Could you clarify details around /i.test(rawQ) &&
+            !/missing decision\s*#\d+/i.test(rawQ) &&
+            !/ambiguity\s*#\d+/i.test(rawQ);
+          const baseQ = hasUsefulQuestion
+            ? rawQ
+            : item.pillar === 'missing'
+            ? `Could you confirm ${topicPhrase}?`
+            : `Could you clarify what you have in mind for ${topicPhrase}?`;
+
+          if (length === 'short') {
+            return `${idx + 1}. ${label}: ${baseQ}`;
+          }
+          if (length === 'long') {
+            const refNote = item.citation ? ` (you mentioned "${item.citation}")` : '';
+            const statusHint = item.pillar === 'missing' ? ' (not yet specified)' : '';
+            return `${idx + 1}. ${cleanTitle || label}${statusHint}${refNote}\n   ${baseQ}\n   Why this helps: ${item.detail}`;
+          }
+          const refTag = item.citation ? ` (re: "${item.citation}")` : '';
+          return `${idx + 1}. ${label}: ${baseQ}${refTag}`;
+        })
+      : Array.isArray(brief.questions) && brief.questions.length > 0
+      ? brief.questions.map((q, idx) => {
+          const text = typeof q === 'string' ? q : q?.question || q?.text || q?.title || '';
+          return `${idx + 1}. ${text}`;
+        })
+      : [];
 
   const questionsBlock =
     questionLines.length > 0
